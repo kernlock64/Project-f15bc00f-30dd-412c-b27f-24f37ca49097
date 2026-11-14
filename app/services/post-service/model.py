@@ -1,8 +1,6 @@
 from datetime import datetime
 from typing import List
 
-from geoalchemy2 import Geometry
-from geoalchemy2.shape import to_shape
 from db_init import Base
 from sqlalchemy import Integer, Text, JSON, DateTime
 from sqlalchemy.orm import Mapped, mapped_column
@@ -21,13 +19,6 @@ class PostDB(Base):
     posted_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     category_id: Mapped[int] = mapped_column(Integer, nullable=False)
     price_list_name: Mapped[str] = mapped_column(Text, nullable=False)
-    coordinates: Mapped[str] = mapped_column(
-        Geometry(geometry_type='POINT', srid=4326, spatial_index=True)
-    )
     attributes: Mapped[List[str]] = mapped_column(JSON)
     views: Mapped[int] = mapped_column(Integer, nullable=False)
-
-    @property
-    def coordinate(self):
-        coordinate = to_shape(self.coordinates)
-        return coordinate.x, coordinate.y
+    address: Mapped[str] = mapped_column(Text, nullable=False)

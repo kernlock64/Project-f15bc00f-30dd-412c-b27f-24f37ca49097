@@ -190,7 +190,7 @@ async def is_favourite(
     }
 
 
-@app.post("/api/v1/favourites/{post_id}")
+@app.post("/api/v1/favourites/{post_id}", status_code=204)
 async def favourite_manager(
         request: Request,
         post_id: str,

@@ -4,7 +4,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 import httpx
 import jwt
-from fastapi import FastAPI, Depends, UploadFile, File, HTTPException, Body, Form
+from fastapi import FastAPI, Depends, UploadFile, File, HTTPException, Body, Form, Response
 from httpx import Limits
 from sqlalchemy import *
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -123,7 +123,7 @@ async def send_request(
     return resp, resp.status_code
 
 
-@app.post("/api/v1/management/web-health/push")
+@app.post("/api/v1/management/web-health/push", status_code=204)
 async def add_price_list(
         request: Request,
         file: UploadFile = File(...),
@@ -309,6 +309,8 @@ async def manipulate(
                         status_code=res_status,
                         detail=res.json().get("detail"),
                     )
+                return Response(status_code=204)
+
 
             case "da":
                 payload = {
@@ -330,6 +332,8 @@ async def manipulate(
                         status_code=res_status,
                         detail=res.json().get("detail"),
                     )
+                return Response(status_code=204)
+
 
             case "up":
                 dat = json.loads(data)
@@ -355,6 +359,8 @@ async def manipulate(
                         status_code=res_status,
                         detail=res.json().get("detail"),
                     )
+                return Response(status_code=204)
+
 
             case "uu":
                 payload = {
@@ -376,6 +382,7 @@ async def manipulate(
                         status_code=res_status,
                         detail=res.json().get("detail"),
                     )
+                return Response(status_code=204)
 
     except KeyError:
 
@@ -427,7 +434,7 @@ async def requests_get(
     }
 
 
-@app.post("/api/v1/management/web-health/request-c")
+@app.post("/api/v1/management/web-health/request-c", status_code=204)
 async def requests_close(
         req_id: str = Form(...),
         db: AsyncSession = Depends(get_db),
@@ -443,7 +450,7 @@ async def requests_close(
     await db.commit()
 
 
-@app.post("/api/v1/management/web-health/user-manipulate")
+@app.post("/api/v1/management/web-health/user-manipulate", status_code=204)
 async def user_manipulate(
         request: Request,
         req_id: str = Form(...),
@@ -507,10 +514,10 @@ async def user_manipulate(
         )
 
 
-@app.post("/api/v1/management/web-health/delete")
+@app.delete("/api/v1/management/web-health/price-lists/{price_list_name}", status_code=204)
 async def delete_price_list(
         request: Request,
-        price_list_name: str = Form(...),
+        price_list_name: str,
         db: AsyncSession = Depends(get_db),
 
 ):

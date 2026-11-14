@@ -22,6 +22,7 @@ class ProdDB(Base):
     image: Mapped[str] = mapped_column(Text, nullable=False)
     date_created: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     telephone: Mapped[str] = mapped_column(Text)
+    address: Mapped[str] = mapped_column(Text)
     description: Mapped[str] = mapped_column(Text)
     delivery_description: Mapped[str] = mapped_column(Text)
     full_name: Mapped[str] = mapped_column(Text)

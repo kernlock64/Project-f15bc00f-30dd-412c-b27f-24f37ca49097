@@ -436,6 +436,15 @@ async def get_user(
                 detail="NO_SUCH_USER",
             )
 
+        if user.address:
+            address = {
+                "city": str(user.address).split("/")[0],
+                "street": str(user.address).split("/")[1],
+                "house": str(user.address).split("/")[2],
+            }
+        else:
+            address = None
+
         return {
             "id": str(user.id),
             "name": str(user.name),
@@ -446,6 +455,7 @@ async def get_user(
             "telephone": str(user.telephone),
             "description": str(user.description),
             "delivery_description": str(user.delivery_description),
+            "address": address,
             "favourites": str(res1.json()["favourites"]),
         }
 
@@ -488,6 +498,15 @@ async def get_user_prod(
             detail="NO_SUCH_USER",
         )
 
+    if user.address:
+        address = {
+            "city": str(user.address).split("/")[0],
+            "street": str(user.address).split("/")[1],
+            "house": str(user.address).split("/")[2],
+        }
+    else:
+        address = None
+
     return {
         "id": str(user.id),
         "name": str(user.name),
@@ -498,6 +517,7 @@ async def get_user_prod(
         "telephone": str(user.telephone),
         "description": str(user.description),
         "delivery_description": str(user.delivery_description),
+        "address": address,
         "posts": str(res.json()["posts"]),
     }
 
@@ -516,6 +536,15 @@ async def get_user_prod_case_post(
             detail="NO_SUCH_USER",
         )
 
+    if user.address:
+        address = {
+            "city": str(user.address).split("/")[0],
+            "street": str(user.address).split("/")[1],
+            "house": str(user.address).split("/")[2],
+        }
+    else:
+        address = None
+
     return {
         "id": str(user.id),
         "name": str(user.name),
@@ -525,6 +554,7 @@ async def get_user_prod_case_post(
         "full_name": str(user.full_name),
         "telephone": str(user.telephone),
         "description": str(user.description),
+        "address": address,
         "delivery_description": str(user.delivery_description),
     }
 
@@ -589,7 +619,7 @@ async def add_user(
         )
 
 
-@app.post("/api/v1/users/change-userdata")
+@app.post("/api/v1/users/change-userdata", status_code=204)
 async def change_userdata(
         request: Request,
         db: AsyncSession = Depends(get_db),
@@ -620,10 +650,8 @@ async def change_userdata(
         }
     )
 
-    return None
 
-
-@app.post("/api/v1/users/change-avatar")
+@app.post("/api/v1/users/change-avatar", status_code=204)
 async def change_avatar(
         request: Request,
         db: AsyncSession = Depends(get_db),
@@ -671,7 +699,7 @@ async def change_avatar(
     )
 
 
-@app.post("/api/v1/users/support-request")
+@app.post("/api/v1/users/support-request", status_code=204)
 async def report(
         request: Request,
         data: str = Form(...),
@@ -716,5 +744,3 @@ async def report(
             "request_id": request_id.get(),
         }
     )
-
-    return None

@@ -354,10 +354,9 @@ async def proxy(request: Request, call_next):
 
         resp = await call_next(request)
         return resp
-    return None
 
 
-@app.post("/api/v1/user-confirm")
+@app.post("/api/v1/user-confirm", status_code=204)
 async def user_confirm(
         token: str,
         db: AsyncSession = Depends(get_db),
@@ -702,7 +701,7 @@ async def manipulate(
                 )
 
 
-@app.post("/api/v1/forgot-password")
+@app.post("/api/v1/forgot-password", status_code=204)
 async def forgot_password(
         request: Request,
         db: AsyncSession = Depends(get_db),
@@ -758,8 +757,6 @@ async def forgot_password(
                 "ip": request.client.host,
             }
         )
-
-    return None
 
 
 @app.post("/api/v1/logout")
@@ -931,7 +928,7 @@ async def deletion_task(uid, role):
     await publish({"X-User-Id": str(uid), "X-Role": str(role)}, routing_key="v1.queue.deletion")
 
 
-@app.post("/api/v1/delete-user")
+@app.delete("/api/v1/delete-user")
 async def delete(
         request: Request,
         background_tasks: BackgroundTasks,
@@ -996,7 +993,7 @@ async def delete(
     return response
 
 
-@app.post("/api/v1/login")
+@app.post("/api/v1/login", status_code=204)
 async def login(
         response: Response,
         background_tasks: BackgroundTasks,
@@ -1077,7 +1074,7 @@ async def login(
     response.set_cookie(key="access_t", value=access_t, secure=True, httponly=True)
 
 
-@app.post("/api/v1/change-password")
+@app.post("/api/v1/change-password", status_code=204)
 async def change_password(
         request: Request,
         session: AsyncSession = Depends(get_db),
@@ -1138,10 +1135,7 @@ async def change_password(
         }
     )
 
-    return None
-
-
-@app.post("/api/v1/change-email")
+@app.post("/api/v1/change-email", status_code=204)
 async def change_email(
         request: Request,
         session: AsyncSession = Depends(get_db),
@@ -1181,7 +1175,7 @@ async def change_email(
     )
 
 
-@app.post("/api/v1/refresh")
+@app.post("/api/v1/refresh", status_code=204)
 async def refresh(
         request: Request,
         response: Response,

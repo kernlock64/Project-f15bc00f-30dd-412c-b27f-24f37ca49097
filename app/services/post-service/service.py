@@ -1,10 +1,8 @@
 import copy
 import json
 import sqlalchemy
-from geoalchemy2 import WKTElement
 from meilisearch_python_sdk import AsyncClient as MeiliClient
 from meilisearch_python_sdk.models.settings import MeilisearchSettings
-
 from datetime import *
 from fastapi import FastAPI, Depends, Body, HTTPException, Form
 import httpx
@@ -21,7 +19,6 @@ import secrets
 from shared.exception_handler import *
 from shared.logger_middleware import *
 from shared.logger import *
-
 
 class RabbitMQGateway:
 
@@ -424,8 +421,7 @@ async def manipulate(
                                        directory_name=dict(post).get("images_dir"),
                                        category_id=post["category_path"],
                                        price_list_name=price_list_name,
-                                       coordinates=WKTElement(
-                                           f"POINT({post["coordinates"][0]} {post["coordinates"][1]})", srid=4326),
+                                       address=post["address"],
                                        price=int(post["price"]),
                                        title_image=str(str(post["images_dir"]) + "/" + str(post['title_image'])),
                                        attributes={(j := k.split(":"))[0]: j[1] for k in
@@ -477,8 +473,7 @@ async def manipulate(
                                        description=post["description"],
                                        category_id=post["category_path"],
                                        price_list_name=price_list_name,
-                                       coordinates=WKTElement(
-                                           f"POINT({post["coordinates"][0]} {post["coordinates"][1]})", srid=4326),
+                                       address=post["address"],
                                        price=int(post["price"]),
                                        attributes={(j := k.split(":"))[0]: j[1] for k in
                                                    post["attributes"].split(",")} if
@@ -582,7 +577,7 @@ async def manipulate(
                     "posted_at": post.posted_at,
                     "category_id": post.category_id,
                     "price_list_id": post.price_list_id,
-                    "coordinates": post.coordinates,
+                    "address": post.address,
                     "title_image": post.title_image,
 
                 }
@@ -719,6 +714,13 @@ async def get_post(
 
     get_path(int(post.category_id), categories)
 
+    address = {
+        "city": str(post.address).split("/")[0],
+        "street": str(post.address).split("/")[1],
+        "house": str(post.address).split("/")[2],
+    }
+
+
     return {
         "post_id": post.id,
         "views": post.views,
@@ -728,15 +730,15 @@ async def get_post(
         "author": res2.json(),
         "attributes": post.attributes,
         "description": post.description,
+        "address": address,
         "breadcrumbs": categories,
         "images": post.images,
         "directory_name": post.directory_name,
         "posted_at": post.posted_at,
         "category_id": post.category_id,
         "price_list_name": post.price_list_name,
-        "coordinates": post.coordinate,
         "title_image": post.title_image,
-        "is_favourite": "True" if res1.json()["is_favourite"] else "False",
+        "is_favourite": True if res1.json()["is_favourite"] else False,
     }
 
 
@@ -751,7 +753,7 @@ async def add_post(
     )
 
 
-@app.post("/api/v1/posts/changes-post")
+@app.post("/api/v1/posts/changes-post", status_code=204)
 async def changes_post(
         request: Request,
         post_id: int,
@@ -797,12 +799,9 @@ async def changes_post(
         }
     )
 
-    return None
-
-
-@app.post("/api/v1/posts/delete-post")
+@app.delete("/api/v1/posts/post/{post_id}", status_code=204)
 async def delete_post(
-        post_id: int,
+        post_id: str,
         request: Request,
         db: AsyncSession = Depends(get_db),
         client: AsyncClient = Depends(get_httpx),
@@ -823,7 +822,7 @@ async def delete_post(
             detail="Unauthorized!",
         )
 
-    posts = await db.execute(select(PostDB).where(PostDB.id == int(post_id), PostDB.author_id == uid))
+    posts = await db.execute(select(PostDB).where(PostDB.id == str(post_id), PostDB.author_id == uid))
     post = posts.scalar_one_or_none()
 
     if not post:
@@ -862,28 +861,29 @@ async def delete_post(
     await db.commit()
 
 
-@app.post("/api/v1/posts/report-post")
+@app.post("/api/v1/posts/report-post", status_code=204)
 async def report_post(
         request: Request,
         post_id: str = Form(...),
-        data: str = Form(...),
+        reason: str = Form(...),
         db: AsyncSession = Depends(get_db),
         client: AsyncClient = Depends(get_httpx),
 ):
     uid = request.headers.get("X-User-Id")
 
-    if len(data) > 1500:
-        return {
-            "status": "False",
-            "message": "Something went wrong!",
-        }
+    if len(reason) > 1500:
+        raise HTTPException(
+            status_code=400,
+            detail="String maximum length is 1500!",
+        )
+
     if (await db.execute((exists(PostDB).where(PostDB.id == post_id).select()))).scalar():
         metadata = {
             "uid": uid,
             "details": {
                 "role": request.headers.get("X-Role"),
                 "post_id": post_id,
-                "text": data, },
+                "text": reason, },
             "theme": "REPORT"
         }
 
@@ -900,7 +900,7 @@ async def report_post(
             )
             raise HTTPException(
                 status_code=req.status_code,
-                detail=req.json().get("details"),
+                detail=req.json().get("detail"),
             )
 
         logger.info(
@@ -911,7 +911,6 @@ async def report_post(
             }
         )
 
-        return None
 
     else:
         raise HTTPException(
@@ -950,7 +949,7 @@ async def get_posts(
     category = CATEGORIES_CACHE.get(category_id)
 
     if category["is_leaf"]:
-        return "Cannot fetch subcategories for a leaf category. Use the search endpoint directly"
+        return {"detail": "Cannot fetch subcategories for a leaf category. Use the search endpoint directly"}
 
     else:
         cat = [i for i in CATEGORIES_CACHE.values() if i["parent_id"] == category_id]

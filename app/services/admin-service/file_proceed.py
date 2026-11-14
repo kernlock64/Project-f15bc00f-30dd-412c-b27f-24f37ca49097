@@ -90,8 +90,7 @@ async def with_images_proceed(
                     post = {
                         'title': row['title'],
                         'description': row['description'],
-                        'coordinates': [float(row['coordinates'].split(',')[0]),
-                                        float(row['coordinates'].split(',')[1])],
+                        'address': row['address'],
                         'category_path': PATH_TO_ID[row['category_path']],
                         'images_dir': images_dir,
                         'images': images,
@@ -187,8 +186,7 @@ async def without_images_proceed(filename, posts, response):
                     post = {
                         'title': row['title'],
                         'description': row['description'],
-                        'coordinates': [float(row['coordinates'].split(',')[0]),
-                                        float(row['coordinates'].split(',')[1])],
+                        'address': row['address'],
                         'category_path': PATH_TO_ID[row['category_path']],
                         'price': row['price'],
                         'attributes': row['attributes'],
