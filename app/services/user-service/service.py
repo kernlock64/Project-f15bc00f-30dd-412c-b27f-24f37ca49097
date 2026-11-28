@@ -16,6 +16,7 @@ import asyncio
 from shared.exception_handler import *
 from shared.logger_middleware import *
 from shared.logger import *
+from geoalchemy2 import WKTElement
 
 
 class RabbitMQGateway:
@@ -94,6 +95,26 @@ app.add_exception_handler(Exception, universal_server_error_handler)
 app.add_exception_handler(StarletteException, universal_server_http_error_handler)
 app.middleware("http")(request_trace)
 
+import os
+
+URL = "https://suggestions.dadata.ru/suggestions/api/4_1/rs/suggest/address"
+API_KEY = os.getenv("API_KEY")
+
+
+async def request_to_geocoder(
+        address: str,
+):
+    client = app.state.http_client
+
+    res = await client.post(URL, json={"count": 1, "query": address},
+                headers={"Authorization": f"Token {API_KEY}", "Content-Type": "application/json",
+                         "Accept": "application/json"})
+
+    if res.status_code == 200:
+        return res.json()["suggestions"][0]["data"]["geo_lat"], res.json()["suggestions"][0]["data"]["geo_lon"]
+
+    else:
+        return -1
 
 async def get_db():
     factory = app.state.db
@@ -314,6 +335,16 @@ async def manipulate(
                         )
 
                     if user:
+
+                        if user.address:
+                            address = {
+                                "city": str(user.address).split("/")[0],
+                                "street": str(user.address).split("/")[1],
+                                "house": str(user.address).split("/")[2],
+                            }
+                        else:
+                            address = None
+
                         return {
                             "id": str(user.id),
                             "name": str(user.name),
@@ -325,6 +356,8 @@ async def manipulate(
                             "description": str(user.description),
                             "delivery_description": str(user.delivery_description),
                             "favourites": str(res1.json()["favourites"]),
+                            "address": address,
+                            "coordinates": user.coordinate,
                             "posts": str(res2.json()["posts"]),
                         }
                     else:
@@ -456,6 +489,7 @@ async def get_user(
             "description": str(user.description),
             "delivery_description": str(user.delivery_description),
             "address": address,
+            "coordinates": user.coordinate,
             "favourites": str(res1.json()["favourites"]),
         }
 
@@ -518,6 +552,7 @@ async def get_user_prod(
         "description": str(user.description),
         "delivery_description": str(user.delivery_description),
         "address": address,
+        "coordinates": user.coordinate,
         "posts": str(res.json()["posts"]),
     }
 
@@ -555,6 +590,7 @@ async def get_user_prod_case_post(
         "telephone": str(user.telephone),
         "description": str(user.description),
         "address": address,
+        "coordinates": user.coordinate,
         "delivery_description": str(user.delivery_description),
     }
 
@@ -633,11 +669,19 @@ async def change_userdata(
     user = users.scalar_one_or_none()
 
     for key, value in changed_data.items():
-        if not key in cls.__table__.columns.keys() or key in ["id", "image", "email", "date_created"]:
+        if not key in cls.__table__.columns.keys() or key in ["id", "image", "email", "date_created", "coordinates"]:
             raise HTTPException(
                 status_code=404,
                 detail="MISS_PARAMETER",
             )
+
+        if key == "address":
+            res = await request_to_geocoder(value)
+            if res == -1:
+                continue
+
+            setattr(user, "coordinates", WKTElement(
+                f"POINT({res[0]} {res[1]})", srid=4326), )
 
         setattr(user, key, value)
 

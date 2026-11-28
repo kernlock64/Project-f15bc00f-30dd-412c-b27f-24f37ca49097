@@ -19,13 +19,13 @@ async def type_checker(data, datatype, name):
         if not data.isalpha():
             return False
 
-        if name == "sostoianie":
+        if name == "state":
             if data not in ["used", "new"]:
                 return False
-        if name == "tip":
+        if name == "type":
             if data not in ["litye", "kovanye", "shtampovka"]:
                 return False
-        if name == "poljarnost":
+        if name == "polarity":
             if data not in ["pryamaya", "obratnya"]:
                 return False
 
@@ -106,9 +106,9 @@ async def with_images_proceed(
                                     "message": "Attribute not found!"
                                 }
 
-                    if not await type_checker(str(element).split(":")[1], ATTRIBUTES_COND[str(element).split(":")[0]],
+                            if not await type_checker(str(element).split(":")[1], ATTRIBUTES_COND[str(element).split(":")[0]],
                                        str(element).split(":")[0]):
-                        return {
+                                return {
                             "status": "False",
                             "message": "Wrong attribute or value!"
                         }

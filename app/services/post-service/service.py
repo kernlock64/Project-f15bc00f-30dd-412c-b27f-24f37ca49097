@@ -19,6 +19,9 @@ import secrets
 from shared.exception_handler import *
 from shared.logger_middleware import *
 from shared.logger import *
+from geoalchemy2 import WKTElement
+import os
+
 
 class RabbitMQGateway:
 
@@ -57,36 +60,35 @@ class ViewsManager:
 
         async with eng() as db:
 
-                to_update = []
+            to_update = []
 
-                if not self.total_views:
-                    return
+            if not self.total_views:
+                return
 
-                t_table = values(
-                    column("p_id", String),
-                    column("i_views", Integer),
-                    name="t_table"
-                ).data([(p_id, i_views) for p_id, i_views in self.total_views.items()])
+            t_table = values(
+                column("p_id", String),
+                column("i_views", Integer),
+                name="t_table"
+            ).data([(p_id, i_views) for p_id, i_views in self.total_views.items()])
 
-                res = await db.execute(
-                    update(PostDB)
-                    .where(PostDB.id == t_table.c.p_id)
-                    .values(views=PostDB.views + t_table.c.i_views)
-                    .returning(PostDB.id, PostDB.views)
+            res = await db.execute(
+                update(PostDB)
+                .where(PostDB.id == t_table.c.p_id)
+                .values(views=PostDB.views + t_table.c.i_views)
+                .returning(PostDB.id, PostDB.views)
+            )
+
+            for row in res:
+                to_update.append(
+                    {"id": row[0], "views": row[1]}
                 )
 
-                for row in res:
-                    to_update.append(
-                        {"id": row[0], "views": row[1]}
-                    )
+            if to_update:
+                await meili.index("posts").update_documents(to_update)
+                await db.commit()
 
-                if to_update:
-                    await meili.index("posts").update_documents(to_update)
-                    await db.commit()
-
-                self.recent_views = {}
-                self.total_views = {}
-
+            self.recent_views = {}
+            self.total_views = {}
 
 
 MEILI_URL = "http://meilisearch:7700"
@@ -103,7 +105,7 @@ limits = Limits(
 async def lifespan(cl: FastAPI):
     views_manager = ViewsManager()
     app.state.views_manager = views_manager
-    client = httpx.AsyncClient(limits=limits, timeout=5)
+    client = httpx.AsyncClient(limits=limits, timeout=50)
     cl.state.http_client = client
     factory = get_async_session()
     app.state.db = factory
@@ -119,11 +121,13 @@ async def lifespan(cl: FastAPI):
             "price",
             "category_id",
             "attributes",
-            "author_id"
+            "author_id",
+            "_geo",
         ],
         sortable_attributes=[
             "date",
-            "price"
+            "price",
+            "_geo",
         ],
         searchable_attributes=[
             "title",
@@ -143,6 +147,7 @@ async def lifespan(cl: FastAPI):
             "attributes",
             "views",
             "path",
+            "_geo",
         ],
         ranking_rules=[
             "words",
@@ -150,7 +155,7 @@ async def lifespan(cl: FastAPI):
             "proximity",
             "attribute",
             "sort",
-            "exactness"
+            "exactness",
         ]
     ))
 
@@ -191,6 +196,27 @@ app = FastAPI(lifespan=lifespan)
 app.add_exception_handler(Exception, universal_server_error_handler)
 app.add_exception_handler(StarletteException, universal_server_http_error_handler)
 app.middleware("http")(request_trace)
+
+# import os
+
+URL = "https://suggestions.dadata.ru/suggestions/api/4_1/rs/suggest/address"
+API_KEY = os.getenv("API_KEY")
+
+
+async def request_to_geocoder(
+        address: str,
+):
+    client = app.state.http_client
+
+    res = await client.post(URL, json={"count": 1, "query": address},
+                            headers={"Authorization": f"Token {API_KEY}", "Content-Type": "application/json",
+                                     "Accept": "application/json"})
+
+    if res.status_code == 200:
+        return res.json()["suggestions"][0]["data"]["geo_lat"], res.json()["suggestions"][0]["data"]["geo_lon"]
+
+    else:
+        return -1
 
 
 async def get_db():
@@ -247,13 +273,12 @@ async def wait_for_batch():
 
 
 async def listen_deletion():
-        async with app.state.d_queue.iterator() as queue_iter:
-            async for message in queue_iter:
-                async with message.process():
-                    data = json.loads(message.body.decode())
-                    uid = data["X-User-Id"]
-                    await delete_user(uid, app.state.db)
-
+    async with app.state.d_queue.iterator() as queue_iter:
+        async for message in queue_iter:
+            async with message.process():
+                data = json.loads(message.body.decode())
+                uid = data["X-User-Id"]
+                await delete_user(uid, app.state.db)
 
 
 async def main():
@@ -261,7 +286,6 @@ async def main():
         wait_for_batch(),
         listen_deletion(),
     )
-
 
 
 @app.post("/api/v1/posts/manip")
@@ -380,6 +404,8 @@ async def manipulate(
                 data = data["metadata"]
                 metadata = data["metadata"]
                 posts = data["posts"]
+                address_raw, address_table = set(), {}
+                count = 0
 
                 url = "http://user-service:5004/api/v1/users/user-check"
 
@@ -405,110 +431,174 @@ async def manipulate(
                 author_name = dat["author_name"]
                 author_image = dat["author_image"]
 
+                for post in posts:
+                    address_raw.add(post["address"])
+
+                for address in address_raw:
+
+                    res = await request_to_geocoder(address)
+
+                    if res == -1:
+                        continue
+
+                    address_table[address] = res
+
                 try:
 
                     if metadata["is_images"] == "t":
                         date1 = datetime.now(timezone.utc)
                         for post in posts:
-                            post_id = str((lambda: ''.join(
-                                secrets.choice("abcdefghijkmnopqrstuvwxyzABCDEFGHIJKLMNPQRSTUVWXYZ23456789") for _ in
-                                range(19)))())
+                            try:
 
-                            p = PostDB(id=post_id, author_id=uid, title=post["title"],
-                                       posted_at=date1,
-                                       description=post["description"],
-                                       images=dict(post).get("images"),
-                                       directory_name=dict(post).get("images_dir"),
-                                       category_id=post["category_path"],
-                                       price_list_name=price_list_name,
-                                       address=post["address"],
-                                       price=int(post["price"]),
-                                       title_image=str(str(post["images_dir"]) + "/" + str(post['title_image'])),
-                                       attributes={(j := k.split(":"))[0]: j[1] for k in
-                                                   post["attributes"].split(",")} if
-                                       post["attributes"] != "" else [],
-                                       views=0,
-                                       )
-                            db.add(p)
+                                count += 1
 
-                            client = meili.index("posts")
+                                coordinates = WKTElement(
+                                    f"POINT({address_table[post["address"]][0]} {address_table[post["address"]][1]})",
+                                    srid=4326
+                                )
 
-                            await client.add_documents([
-                                {"id": post_id, "title": post["title"], "price": post["price"],
-                                 "date": date1.timestamp(),
-                                 "title_image": str(str(post["images_dir"]) + "/" + str(post['title_image'])),
-                                 "category_id":
-                                     post["category_path"],
-                                 "description": post["description"],
-                                 "author_id": uid,
-                                 "author_name": author_name,
-                                 "author_image": author_image,
-                                 "attributes": {(j := k.split(":"))[0]: j[1] for k in post["attributes"].split(",")} if
-                                 post["attributes"] != "" else None,
-                                 "views": 0,
-                                 }
-                            ])
+                                post_id = str((lambda: ''.join(
+                                    secrets.choice("abcdefghijkmnopqrstuvwxyzABCDEFGHIJKLMNPQRSTUVWXYZ23456789") for _
+                                    in
+                                    range(19)))())
 
-                            await db.commit()
+                                p = PostDB(id=post_id, author_id=uid, title=post["title"],
+                                           posted_at=date1,
+                                           description=post["description"],
+                                           images=dict(post).get("images"),
+                                           directory_name=dict(post).get("images_dir"),
+                                           category_id=post["category_path"],
+                                           coordinates=coordinates,
+                                           price_list_name=price_list_name,
+                                           address=post["address"],
+                                           price=int(post["price"]),
+                                           title_image=str(str(post["images_dir"]) + "/" + str(post['title_image'])),
+                                           attributes={(j := k.split(":"))[0]: j[1] for k in
+                                                       post["attributes"].split(",")} if
+                                           post["attributes"] != "" else [],
+                                           views=0,
+                                           )
+                                db.add(p)
 
-                            logger.info(
-                                "Post has been successfully added!", extra={
-                                    "post_id": post_id,
-                                    "author_id": uid,
-                                    "request_id": request_id.get(),
-                                }
-                            )
+                                meili_client = meili.index("posts")
+
+                                await meili_client.add_documents([
+                                    {"id": post_id, "title": post["title"], "price": int(post["price"]),
+                                     "date": date1.timestamp(),
+                                     "title_image": str(str(post["images_dir"]) + "/" + str(post['title_image'])),
+                                     "category_id":
+                                         post["category_path"],
+                                     "description": post["description"],
+                                     "author_id": uid,
+                                     "author_name": author_name,
+                                     "author_image": author_image,
+
+                                     "attributes": {(j := k.split(":"))[0]: j[1] for k in
+                                                    post["attributes"].split(",")} if
+                                     post["attributes"] != "" else None,
+                                     "views": 0,
+                                     "_geo": {
+                                         "lat": address_table[post["address"]][0],
+                                         "lng": address_table[post["address"]][1],
+                                     },
+                                     }
+                                ])
+
+                                await db.commit()
+
+                                logger.info(
+                                    "Post has been successfully added!", extra={
+                                        "post_id": post_id,
+                                        "author_id": uid,
+                                        "request_id": request_id.get(),
+                                    }
+                                )
+                            except Exception as e:
+                                logger.error(
+                                    "Post loading error has occurred!", extra={
+                                        "error": str(e)[:500],
+                                        "post_num": count,
+                                        "request_id": request_id.get(),
+                                    }
+                                )
+                                await db.rollback()
+                                continue
 
                         return None
 
                     elif metadata["is_images"] == "f":
                         date2 = datetime.now(timezone.utc)
                         for post in posts:
-                            post_id = str((lambda: ''.join(
-                                secrets.choice("abcdefghijkmnopqrstuvwxyzABCDEFGHIJKLMNPQRSTUVWXYZ23456789") for _ in
-                                range(19)))())
 
-                            p = PostDB(id=post_id, author_id=uid, title=post["title"],
-                                       posted_at=date2,
-                                       description=post["description"],
-                                       category_id=post["category_path"],
-                                       price_list_name=price_list_name,
-                                       address=post["address"],
-                                       price=int(post["price"]),
-                                       attributes={(j := k.split(":"))[0]: j[1] for k in
-                                                   post["attributes"].split(",")} if
-                                       post["attributes"] != "" else [],
-                                       views=0,
-                                       )
-                            db.add(p)
+                            try:
 
-                            client = meili.index("posts")
+                                count += 1
 
-                            await client.add_documents([
-                                {"id": post_id, "title": post["title"], "price": post["price"],
-                                 "description": post["description"],
-                                 "date": date2.timestamp(),
-                                 "category_id":
-                                     post["category_path"],
-                                 "author_id": uid,
-                                 "author_name": author_name,
-                                 "author_image": author_image,
-                                 "attributes": {(j := k.split(":"))[0]: j[1] for k in post["attributes"].split(",")} if
-                                 post["attributes"] != "" else None,
-                                 "views": 0,
-                                 }
-                            ], primary_key="id")
+                                coordinates = WKTElement(
+                                    f"POINT({address_table[post["address"]][0]} {address_table[post["address"]][1]})",
+                                    srid=4326)
 
-                            await db.commit()
+                                post_id = str((lambda: ''.join(
+                                    secrets.choice("abcdefghijkmnopqrstuvwxyzABCDEFGHIJKLMNPQRSTUVWXYZ23456789") for _
+                                    in
+                                    range(19)))())
 
-                            logger.info(
-                                "Post has been successfully added!", extra={
-                                    "post_id": post_id,
-                                    "author_id": uid,
-                                    "request_id": request_id.get(),
-                                }
-                            )
+                                p = PostDB(id=post_id, author_id=uid, title=post["title"],
+                                           posted_at=date2,
+                                           description=post["description"],
+                                           category_id=post["category_path"],
+                                           price_list_name=price_list_name,
+                                           coordinates=coordinates,
+                                           address=post["address"],
+                                           price=int(post["price"]),
+                                           attributes={(j := k.split(":"))[0]: j[1] for k in
+                                                       post["attributes"].split(",")} if
+                                           post["attributes"] != "" else [],
+                                           views=0,
+                                           )
+                                db.add(p)
 
+                                meili_client = meili.index("posts")
+
+                                await meili_client.add_documents([
+                                    {"id": post_id, "title": post["title"], "price": int(post["price"]),
+                                     "description": post["description"],
+                                     "date": date2.timestamp(),
+                                     "category_id":
+                                         post["category_path"],
+                                     "author_id": uid,
+                                     "author_name": author_name,
+                                     "author_image": author_image,
+                                     "attributes": {(j := k.split(":"))[0]: j[1] for k in
+                                                    post["attributes"].split(",")} if
+                                     post["attributes"] != "" else None,
+                                     "views": 0,
+                                     "_geo": {
+                                         "lat": address_table[post["address"]][0],
+                                         "lng": address_table[post["address"]][1],
+                                     },
+                                     }
+                                ], primary_key="id")
+
+                                await db.commit()
+
+                                logger.info(
+                                    "Post has been successfully added!", extra={
+                                        "post_id": post_id,
+                                        "author_id": uid,
+                                        "request_id": request_id.get(),
+                                    }
+                                )
+                            except Exception as e:
+                                logger.error(
+                                    "Post loading error has occurred!", extra={
+                                        "error": str(e)[:500],
+                                        "post_num": count,
+                                        "request_id": request_id.get(),
+                                    }
+                                )
+                                await db.rollback()
+                                continue
                         return None
 
                 except sqlalchemy.exc.IntegrityError:
@@ -538,11 +628,20 @@ async def manipulate(
                     if not key in cls.__table__.columns and key not in ["author_id", "price_list_name",
                                                                         "date_created",
                                                                         "posted_at",
-                                                                        "images", "id"]:
+                                                                        "images", "id", "coordinates"]:
                         raise HTTPException(
                             status_code=404,
                             detail="NO_SUCH_PARAMETER"
                         )
+
+                    if key == "address":
+                        res = await request_to_geocoder(value)
+                        if res == -1:
+                            continue
+
+                        setattr(post, "coordinates", WKTElement(
+                            f"POINT({res[0]} {res[1]})", srid=4326), )
+
                     setattr(post, key, value)
                 await db.commit()
 
@@ -568,6 +667,14 @@ async def manipulate(
                         detail="NO_SUCH_POST"
                     )
 
+                if post.address:
+                    address = {
+                        "city": str(post.address).split("/")[0],
+                        "street": str(post.address).split("/")[1],
+                        "house": str(post.address).split("/")[2],
+                    }
+                else:
+                    address = None
                 return {
                     "title": post.title,
                     "author_id": post.author_id,
@@ -576,8 +683,9 @@ async def manipulate(
                     "directory_name": post.directory_name,
                     "posted_at": post.posted_at,
                     "category_id": post.category_id,
-                    "price_list_id": post.price_list_id,
-                    "address": post.address,
+                    "price_list_name": post.price_list_name,
+                    "coordinates": post.coordinate,
+                    "address": address,
                     "title_image": post.title_image,
 
                 }
@@ -640,22 +748,24 @@ async def search_posts(
     return {
         "count": result.estimated_total_hits,
         "categories": {int(CATEGORIES_CACHE[int(i[0])]["id"]): {"id": CATEGORIES_CACHE[int(i[0])]["id"],
-                                                           "name": CATEGORIES_CACHE[int(i[0])]["name"],
-                                                           "slug": CATEGORIES_CACHE[int(i[0])]["slug"],
-                                                           "path": CATEGORIES_CACHE[int(i[0])]["path"],
-                                                           "count": int(i[1])} for i in
+                                                                "name": CATEGORIES_CACHE[int(i[0])]["name"],
+                                                                "slug": CATEGORIES_CACHE[int(i[0])]["slug"],
+                                                                "path": CATEGORIES_CACHE[int(i[0])]["path"],
+                                                                "count": int(i[1])} for i in
                        dict(dict(result).get("facet_distribution", {}).get("category_id", {})).items()},
         "posts": result.hits if result.hits else [],
     }
+
 
 def get_path(category_id: int, data):
     if category_id == 0:
         return 0
 
     data.append({"id": CATEGORIES_CACHE[category_id]["id"], "name": CATEGORIES_CACHE[category_id]["name"],
-                 "slug": CATEGORIES_CACHE[category_id]["slug"],})
+                 "slug": CATEGORIES_CACHE[category_id]["slug"], })
 
     return get_path(CATEGORIES_CACHE[category_id]["parent_id"], data)
+
 
 @app.get("/api/v1/posts/post/{post_id}")
 async def get_post(
@@ -720,7 +830,6 @@ async def get_post(
         "house": str(post.address).split("/")[2],
     }
 
-
     return {
         "post_id": post.id,
         "views": post.views,
@@ -729,6 +838,7 @@ async def get_post(
         "author_id": post.author_id,
         "author": res2.json(),
         "attributes": post.attributes,
+        "coordinates": post.coordinate,
         "description": post.description,
         "address": address,
         "breadcrumbs": categories,
@@ -756,7 +866,7 @@ async def add_post(
 @app.post("/api/v1/posts/changes-post", status_code=204)
 async def changes_post(
         request: Request,
-        post_id: int,
+        post_id: str,
         db: AsyncSession = Depends(get_db),
         changed_data: dict = Body,
 ):
@@ -782,11 +892,20 @@ async def changes_post(
 
     for key, value in changed_data.items():
         if not key in cls.__table__.columns and key not in ["author_id", "price_list_id", "date_created", "posted_at",
-                                                            "images"]:
+                                                            "images", "coordinates"]:
             raise HTTPException(
                 status_code=404,
                 detail="NO_SUCH_PARAMETER"
             )
+
+        if key == "address":
+            res = await request_to_geocoder(value)
+            if res == -1:
+                continue
+
+            setattr(post, "coordinates", WKTElement(
+                f"POINT({res[0]} {res[1]})", srid=4326), )
+
         setattr(post, key, value)
 
     await db.commit()
@@ -798,6 +917,7 @@ async def changes_post(
             "request_id": request_id.get(),
         }
     )
+
 
 @app.delete("/api/v1/posts/post/{post_id}", status_code=204)
 async def delete_post(
@@ -924,19 +1044,21 @@ async def get_posts(
         path: str = None,
         db: AsyncSession = Depends(get_db),
 ):
+    CATEGORIES_CACHE_ = copy.deepcopy(CATEGORIES_CACHE)
+
+    if not path:
+        cat = [copy.deepcopy(i) for i in CATEGORIES_CACHE_.values() if not i["parent_id"]]
+        for k in cat:
+            k["subcategory"] = [copy.deepcopy(i) for i in CATEGORIES_CACHE_.values() if i["parent_id"] == k["id"]]
+        return {
+            "categories": cat,
+        }
+
     if path.isdigit():
         raise HTTPException(
             status_code=400,
             detail="Invalid data!",
         )
-
-    if not path:
-        cat = [copy.deepcopy(i) for i in CATEGORIES_CACHE.values() if not i["parent_id"]]
-        for k in cat:
-            k["subcategory"] = [copy.deepcopy(i) for i in CATEGORIES_CACHE.values() if i["parent_id"] == k["id"]]
-        return {
-            "categories": cat,
-        }
 
     category_id = PATH_TO_ID.get(path)
 
@@ -946,17 +1068,20 @@ async def get_posts(
             detail="No such category!",
         )
 
-    category = CATEGORIES_CACHE.get(category_id)
+    category = CATEGORIES_CACHE_.get(category_id)
 
     if category["is_leaf"]:
-        return {"detail": "Cannot fetch subcategories for a leaf category. Use the search endpoint directly"}
+
+        return {"count": 0,
+                "categories": {},
+                "posts": [], }
 
     else:
-        cat = [i for i in CATEGORIES_CACHE.values() if i["parent_id"] == category_id]
+        cat = [i for i in CATEGORIES_CACHE_.values() if i["parent_id"] == category_id]
         leaves_id = []
         for i in cat:
             leaves_id += LEAVES_MAP.get(i["id"])
-        list(set(leaves_id))
+        leaves_id = list(set(leaves_id))
 
         final = {i: 0 for i in leaves_id}
 
@@ -966,8 +1091,10 @@ async def get_posts(
             .group_by(PostDB.category_id)
         )
 
-        all_total = dict(total.all())
-        all_total.update(final)
+        final.update(dict(total.all()))
+        all_total = final
+        print(all_total)
+
 
         cnt = 0
         for m in LEAVES_MAP.get(category["id"]):

@@ -123,7 +123,7 @@ async def send_request(
     return resp, resp.status_code
 
 
-@app.post("/api/v1/management/web-health/push", status_code=204)
+@app.post("/api/v1/management/web-health/push", status_code=202)
 async def add_price_list(
         request: Request,
         file: UploadFile = File(...),
@@ -177,21 +177,7 @@ async def add_price_list(
 
     db.add(PriceListsDB(id=name, name=price_list_name))
 
-    res, res_status = await send_request("ap", data, request)
-
-    if res_status != 200:
-        logger.error(
-            "External server error has occurred!", extra={
-                "status_code": res_status,
-                "ip": request.headers.get("X-Real-IP"),
-                "error": res.text[:500],
-                "request_id": request_id.get(),
-            }
-        )
-        raise HTTPException(
-            status_code=res_status,
-            detail=res.json().get("detail"),
-        )
+    await send_request("ap", data, request)
 
     await db.commit()
 
