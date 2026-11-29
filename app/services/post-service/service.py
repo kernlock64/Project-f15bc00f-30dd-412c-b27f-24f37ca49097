@@ -292,7 +292,7 @@ async def main():
 async def manipulate(
         request: Request,
         db: AsyncSession = Depends(get_db),
-        data: dict = Body,
+        data: dict = Body(...),
         client: AsyncClient = Depends(get_httpx),
         meili: MeiliClient = Depends(get_meili),
 ):
@@ -855,7 +855,7 @@ async def get_post(
 @app.post("/api/v1/posts/add-post")
 async def add_post(
         db: AsyncSession = Depends(get_db),
-        changed_data: dict = Body,
+        changed_data: dict = Body(...),
 ):
     raise HTTPException(
         status_code=503,
@@ -868,7 +868,7 @@ async def changes_post(
         request: Request,
         post_id: str,
         db: AsyncSession = Depends(get_db),
-        changed_data: dict = Body,
+        changed_data: dict = Body(...),
 ):
     role = request.headers.get("X-Role")
 
@@ -881,7 +881,7 @@ async def changes_post(
     uid = request.headers.get("X-User-Id")
     cls = PostDB
 
-    posts = await db.execute(select(cls).where(PostDB.id == int(post_id), PostDB.author_id == uid))
+    posts = await db.execute(select(cls).where(PostDB.id == str(post_id), PostDB.author_id == uid))
     post = posts.scalar_one_or_none()
 
     if not post:
@@ -891,7 +891,7 @@ async def changes_post(
         )
 
     for key, value in changed_data.items():
-        if not key in cls.__table__.columns and key not in ["author_id", "price_list_id", "date_created", "posted_at",
+        if not key in cls.__table__.columns.keys() and key not in ["author_id", "price_list_id", "date_created", "posted_at",
                                                             "images", "coordinates"]:
             raise HTTPException(
                 status_code=404,
